@@ -1,0 +1,59 @@
+version: '3.9'
+
+services:
+  mongodb:
+    image: mongo:7
+    container_name: log_mongodb
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: log_backend
+    ports:
+      - "8000:8000"
+    environment:
+      - MONGODB_URL=mongodb://mongodb:27017
+      - MONGODB_DB_NAME=production_logs
+      # LLM provider: set to "ollama" or "openai"
+      - LLM_PROVIDER=${LLM_PROVIDER:-ollama}
+      - LLM_MODEL=${LLM_MODEL:-llama3.2}
+      # Ollama: host.docker.internal reaches Ollama running on the host machine
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      # OpenAI (only needed when LLM_PROVIDER=openai)
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-not-needed}
+      - FAISS_PERSIST_DIR=/app/faiss_db
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-all-MiniLM-L6-v2}
+      - ANOMALY_CONTAMINATION=${ANOMALY_CONTAMINATION:-0.05}
+      - CORRELATION_WINDOW_SECONDS=${CORRELATION_WINDOW_SECONDS:-60}
+      - CORS_ORIGINS=http://localhost:5173,http://localhost:3000
+    volumes:
+      - faiss_data:/app/faiss_db
+      - ./backend:/app
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: log_frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+
+volumes:
+  mongo_data:
+  faiss_data:

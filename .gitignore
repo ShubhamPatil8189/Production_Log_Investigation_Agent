@@ -1,0 +1,101 @@
+# ==========================================
+# Environment Variables & Secrets
+# ==========================================
+.env
+.env.*
+!.env.example
+*.local
+
+# ==========================================
+# Dependencies
+# ==========================================
+node_modules/
+*/node_modules/
+
+# Python Virtual Environments
+venv/
+.venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# ==========================================
+# Python Bytecode & Cache
+# ==========================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+develop-eggs/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ==========================================
+# Frontend Build Outputs & Cache
+# ==========================================
+dist/
+dist-ssr/
+frontend/dist/
+.vite/
+.eslintcache
+
+# Package manager logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# ==========================================
+# Local Data, Vector Indexes & Databases
+# ==========================================
+faiss_db/
+backend/faiss_db/
+*.index
+*.sqlite
+*.sqlite3
+*.db
+
+# ==========================================
+# Logs & Temporary Files
+# ==========================================
+logs/
+*.log
+# Keep sample logs tracked for testing/demo
+!sample_logs/
+!sample_logs/*.log
+tmp/
+temp/
+
+# ==========================================
+# IDEs & System Files
+# ==========================================
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Editors
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.sublime-workspace
+*.sublime-project
+*.swp
+*.swo

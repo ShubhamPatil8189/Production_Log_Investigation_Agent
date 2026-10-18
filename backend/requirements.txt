@@ -1,0 +1,27 @@
+fastapi==0.111.0
+uvicorn[standard]==0.29.0
+python-multipart==0.0.9
+motor==3.4.0
+pymongo==4.7.2
+pydantic>=2.7.1
+pydantic-settings>=2.2.1
+scikit-learn==1.4.2
+pandas==2.2.2
+numpy==1.26.4
+sentence-transformers==2.7.0
+faiss-cpu==1.8.0
+# LangChain stack — Python 3.12 compatible (0.3.x series + LangGraph 0.4.x)
+langchain==0.3.25
+langchain-openai==0.3.16
+langchain-community==0.3.23
+langgraph==0.4.7
+openai>=1.30.1
+python-dotenv>=1.0.1
+websockets==12.0
+httpx==0.27.0
+aiofiles==23.2.1
+networkx==3.3
+scipy==1.13.0
+python-jose==3.3.0
+passlib==1.7.4
+bcrypt==4.1.3
