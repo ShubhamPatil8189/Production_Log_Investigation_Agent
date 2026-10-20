@@ -117,6 +117,7 @@ async def run_full_analysis(
         if not anomaly_df.empty:
             incidents = [{
                 "session_id": session_id,
+                "anomaly_indices": [int(index) for index in anomaly_df.index],
                 "anomaly_count": len(anomaly_df),
                 "services": list(anomaly_df["service"].dropna().unique()),
                 "start_time": anomaly_df["timestamp"].min() if "timestamp" in anomaly_df else None,
@@ -133,12 +134,17 @@ async def run_full_analysis(
     for i, incident in enumerate(incidents[:5]):  # max 5 incidents per session
         await progress(f"🤖 Running LangGraph agent for incident {i+1}/{min(len(incidents), 5)}...")
 
+        anomaly_indices = incident.get("anomaly_indices", [])
+        if anomaly_indices:
+            incident_anomalies = df.loc[anomaly_indices]
+        else:
+            incident_anomalies = df[df["is_anomaly"] == True]
+
         # Incident embedding = mean of anomaly embeddings
-        anomaly_df_local = df[df["is_anomaly"] == True]
         incident_embedding = None
-        if len(embeddings) > 0 and not anomaly_df_local.empty:
-            anom_idx = anomaly_df_local.index.tolist()
-            valid_idx = [idx for idx in anom_idx if idx < len(embeddings)]
+        if len(embeddings) > 0 and not incident_anomalies.empty:
+            anom_idx = incident_anomalies.index.tolist()
+            valid_idx = [idx for idx in anom_idx if 0 <= idx < len(embeddings)]
             if valid_idx:
                 incident_embedding = embeddings[valid_idx].mean(axis=0)
 
@@ -156,7 +162,7 @@ async def run_full_analysis(
         incident["similar_past_incidents"] = similar
 
         # Get anomaly log details
-        anomaly_logs = anomaly_df_local.head(50).to_dict(orient="records")
+        anomaly_logs = incident_anomalies.head(50).to_dict(orient="records")
         for rec in anomaly_logs:
             for k, v in rec.items():
                 if isinstance(v, (np.integer,)):
@@ -180,6 +186,7 @@ async def run_full_analysis(
                 "summary": f"Automated analysis: {incident['anomaly_count']} anomalies in {', '.join(incident['services'])}",
                 "root_cause": "Agent error — manual review required",
                 "confidence": 0.0,
+                "analysis_method": "heuristic",
                 "affected_services": incident["services"],
                 "timeline": [],
                 "recommended_actions": ["Review logs manually"],
@@ -188,7 +195,7 @@ async def run_full_analysis(
 
         # Save incident to MongoDB
         incident_doc = {
-            **incident,
+            **{key: value for key, value in incident.items() if key != "anomaly_indices"},
             "start_time": str(incident.get("start_time")) if incident.get("start_time") else None,
             "end_time": str(incident.get("end_time")) if incident.get("end_time") else None,
             "created_at": datetime.utcnow(),
@@ -203,6 +210,7 @@ async def run_full_analysis(
             "summary": agent_result.get("summary", ""),
             "root_cause": agent_result.get("root_cause", ""),
             "confidence": agent_result.get("confidence", 0.0),
+            "analysis_method": agent_result.get("analysis_method", "llm"),
             "affected_services": agent_result.get("affected_services", []),
             "timeline": agent_result.get("timeline", [])[:20],
             "recommended_actions": agent_result.get("recommended_actions", []),

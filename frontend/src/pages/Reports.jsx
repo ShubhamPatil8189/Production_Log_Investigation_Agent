@@ -15,6 +15,14 @@ function ReportDetail({ reportId, onBack }) {
   if (loading) return <div className="flex-center" style={{ height: '40vh' }}><Spinner size={40} /></div>
   if (!report) return <EmptyState title="Report not found" />
 
+  const analysisNotice = report.analysis_method === 'heuristic'
+    ? 'Rule-based estimate — LLM analysis was unavailable or unusable.'
+    : !report.analysis_method && (
+      !report.confidence || /unable to determine|agent error/i.test(report.root_cause || '')
+    )
+      ? 'This saved report has no usable RCA result. Upload the logs again to generate a report with the updated analysis.'
+      : 'LLM-assisted analysis'
+
   return (
     <div className="page-body">
       <button className="btn btn-ghost btn-sm" style={{ marginBottom: 16 }} onClick={onBack}>
@@ -29,6 +37,9 @@ function ReportDetail({ reportId, onBack }) {
             <h2 style={{ fontSize: 18, fontWeight: 700, color: 'var(--text-primary)', marginBottom: 8 }}>
               Root Cause Analysis Report
             </h2>
+            <div style={{ fontSize: 12, color: analysisNotice.startsWith('LLM-assisted') ? 'var(--text-muted)' : 'var(--accent-yellow)', marginBottom: 8 }}>
+              {analysisNotice}
+            </div>
             <p style={{ fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
               {report.summary || 'No summary available'}
             </p>
@@ -167,7 +178,7 @@ export default function Reports() {
     <>
       <div className="page-header">
         <div className="page-title"><BookOpen size={20} /> RCA Reports</div>
-        <div className="page-subtitle">LLM-generated root cause analysis reports</div>
+        <div className="page-subtitle">Root-cause analysis and recommendations from production logs</div>
       </div>
 
       <div className="filters-bar">
@@ -219,6 +230,17 @@ export default function Reports() {
                           {r.summary?.slice(0, 160) || ''}
                           {r.summary?.length > 160 ? '…' : ''}
                         </div>
+                        {(r.analysis_method === 'heuristic' || (
+                          !r.analysis_method && (
+                            !r.confidence || /unable to determine|agent error/i.test(r.root_cause || '')
+                          )
+                        )) && (
+                          <div style={{ fontSize: 11, color: 'var(--accent-yellow)', marginBottom: 8 }}>
+                            {r.analysis_method === 'heuristic'
+                              ? 'Rule-based estimate · LLM unavailable or unusable'
+                              : 'No usable RCA result · re-upload logs to regenerate'}
+                          </div>
+                        )}
                         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                           {(r.affected_services || []).slice(0, 4).map(s => (
                             <span key={s} style={{ fontSize: 10, background: 'var(--bg-surface)', color: 'var(--accent-cyan)', padding: '2px 8px', borderRadius: 100 }}>{s}</span>

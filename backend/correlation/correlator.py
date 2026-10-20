@@ -83,6 +83,7 @@ def correlate_by_time_window(
 
         incident_groups.append({
             "group_index": i,
+            "anomaly_indices": [int(index) for index in group_df.index],
             "anomaly_count": len(group_df),
             "services": services,
             "start_time": start_time,
@@ -146,6 +147,7 @@ def merge_correlations(
     for tg in time_groups:
         incident = {
             "session_id": session_id,
+            "anomaly_indices": tg.get("anomaly_indices", []),
             "anomaly_count": tg["anomaly_count"],
             "services": tg["services"],
             "start_time": tg.get("start_time"),
@@ -163,6 +165,7 @@ def merge_correlations(
         for sc in semantic_clusters:
             incidents.append({
                 "session_id": session_id,
+                "anomaly_indices": sc["indices"],
                 "anomaly_count": sc["size"],
                 "services": sc["services"],
                 "start_time": None,

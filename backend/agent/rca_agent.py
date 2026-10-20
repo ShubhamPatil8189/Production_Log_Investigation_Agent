@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import re
+from collections import Counter
 from typing import Any, Dict, List, Optional, TypedDict
 
 from langchain_openai import ChatOpenAI
@@ -33,10 +36,165 @@ class AgentState(TypedDict):
     recommended_actions: List[str]
     summary: str
     raw_llm_response: str
+    analysis_method: str
     error: Optional[str]
 
 
 # ── Node Functions ────────────────────────────────────────────────────────────
+
+_FAILURE_PATTERNS = [
+    (
+        "database_connectivity",
+        re.compile(
+            r"connection refused|connection pool (?:is )?exhausted|"
+            r"database (?:connection|unavailable|failure)|failed to connect|"
+            r"too many database connections|mongodb.{0,30}(?:unavailable|refused)",
+            re.IGNORECASE,
+        ),
+        "Database connectivity or connection-pool exhaustion",
+        [
+            "Verify database health, network reachability, and connection-pool capacity.",
+            "Check database connection limits and inspect recent connection/configuration changes.",
+            "Add bounded retries with backoff and alert on pool saturation.",
+        ],
+    ),
+    (
+        "memory_pressure",
+        re.compile(r"\boom\b|out of memory|memory (?:usage|limit).{0,20}(?:high|exceed|9\d%)|killed process", re.IGNORECASE),
+        "Memory pressure or an out-of-memory condition",
+        [
+            "Inspect memory and container limits for the affected service and host.",
+            "Review recent deployments and heap or memory usage around the incident.",
+            "Reduce memory pressure and configure alerts before the service reaches its limit.",
+        ],
+    ),
+    (
+        "null_reference",
+        re.compile(r"nullpointer|nil pointer|null reference|cannot invoke.{0,80}null", re.IGNORECASE),
+        "A null reference or missing value in the application code path",
+        [
+            "Inspect the exception and stack trace at the reported application line.",
+            "Validate the missing value before use and add a regression test for this request path.",
+            "Check upstream payloads and recent code changes that could produce a null value.",
+        ],
+    ),
+    (
+        "certificate",
+        re.compile(r"certificate.{0,30}expired|expired.{0,30}certificate|ssl handshake|tls handshake", re.IGNORECASE),
+        "An expired certificate or TLS handshake failure",
+        [
+            "Renew or replace the affected certificate and verify the full certificate chain.",
+            "Check certificate deployment and trust-store configuration on affected services.",
+            "Add certificate-expiration monitoring and renewal alerts.",
+        ],
+    ),
+    (
+        "gateway_timeout",
+        re.compile(r"gateway.{0,20}timeout|payment.{0,20}timeout|timed out|timeout after", re.IGNORECASE),
+        "A dependency or gateway is timing out",
+        [
+            "Check the affected dependency's health, latency, and recent error rate.",
+            "Review timeout and retry settings to prevent retries from amplifying load.",
+            "Use a circuit breaker or queue where appropriate, and alert on sustained latency.",
+        ],
+    ),
+    (
+        "redis_connectivity",
+        re.compile(r"redis.{0,30}(?:connection lost|unavailable|refused|timeout)", re.IGNORECASE),
+        "Redis connectivity loss",
+        [
+            "Verify Redis health, network connectivity, and available connections.",
+            "Review fallback behavior and its impact on the primary database.",
+            "Check Redis failover events and add alerts for connection loss.",
+        ],
+    ),
+    (
+        "authentication",
+        re.compile(r"(?:jwt|token|credential|authentication).{0,40}(?:invalid|failed|expired|mismatch)", re.IGNORECASE),
+        "Authentication or token validation failures",
+        [
+            "Check identity-provider health and token issuer, audience, and signing-key configuration.",
+            "Verify clock synchronization and token expiration settings across services.",
+            "Review recent authentication configuration changes and failed-request patterns.",
+        ],
+    ),
+    (
+        "rate_limiting",
+        re.compile(r"rate limit (?:exceeded|reached)|too many requests|throttl(?:e|ed|ing)", re.IGNORECASE),
+        "Rate limiting or request throttling",
+        [
+            "Identify the callers and endpoints exceeding their request limits.",
+            "Check whether a traffic spike or retry loop is driving the excess requests.",
+            "Tune quotas only after confirming downstream capacity and expected traffic.",
+        ],
+    ),
+]
+
+
+def _apply_evidence_fallback(state: AgentState) -> None:
+    """Create a cautious, actionable hypothesis from this incident's logs."""
+    logs = state["anomaly_logs"]
+    messages = [
+        str(log.get("message", "")).strip()
+        for log in logs
+        if str(log.get("message", "")).strip()
+    ]
+    services = state["affected_services"]
+    service_text = f" in {', '.join(services[:4])}" if services else ""
+
+    matched_pattern = None
+    matched_count = 0
+    for _, pattern, _, _ in _FAILURE_PATTERNS:
+        matching_logs = [message for message in messages if pattern.search(message)]
+        if len(matching_logs) > matched_count:
+            matched_pattern = pattern
+            matched_count = len(matching_logs)
+
+    if matched_pattern:
+        category = next(item for item in _FAILURE_PATTERNS if item[1] is matched_pattern)
+        _, _, label, actions = category
+        evidence = next(message for message in messages if matched_pattern.search(message))
+        state["root_cause"] = (
+            f"Likely {label.lower()}{service_text}, indicated by "
+            f"{matched_count} anomalous log entr{'y' if matched_count == 1 else 'ies'}. "
+            f"This is a log-based hypothesis, not a confirmed cause. Evidence: \"{evidence[:240]}\""
+        )
+        state["recommended_actions"] = actions
+        state["confidence"] = min(
+            0.65,
+            0.35 + 0.05 * (matched_count - 1)
+            + (0.05 if matched_count / max(len(messages), 1) >= 0.5 else 0),
+        )
+    elif messages:
+        most_common_message, count = Counter(messages).most_common(1)[0]
+        state["root_cause"] = (
+            f"The available logs do not establish a specific failure mechanism{service_text}. "
+            f"The most repeated anomalous signal ({count} occurrence{'s' if count != 1 else ''}) is: "
+            f"\"{most_common_message[:240]}\". Treat this as a lead for investigation, not a confirmed cause."
+        )
+        state["recommended_actions"] = [
+            "Inspect the full log context around this repeated message and correlate it with nearby errors.",
+            "Check health, metrics, and recent changes for the affected service and its dependencies.",
+            "Add a targeted alert or diagnostic log to capture the missing failure context.",
+        ]
+        state["confidence"] = 0.2
+    else:
+        state["root_cause"] = (
+            "There is not enough incident-specific log evidence to identify a root-cause hypothesis."
+        )
+        state["recommended_actions"] = [
+            "Review the incident's source logs and verify that error messages were parsed correctly.",
+            "Check affected-service health and dependencies during the incident window.",
+        ]
+        state["confidence"] = 0.0
+
+    state["analysis_method"] = "heuristic"
+    state["summary"] = (
+        f"Rule-based analysis reviewed {len(messages)} anomalous log entries affecting "
+        f"{', '.join(services) if services else 'unknown services'}. "
+        f"{state['root_cause']} Confidence is limited because LLM analysis was unavailable or unusable."
+    )
+
 
 def gather_context(state: AgentState) -> AgentState:
     """Prepare context from incident and anomaly logs."""
@@ -56,7 +214,9 @@ def gather_context(state: AgentState) -> AgentState:
         })
 
     state["timeline"] = timeline
-    state["affected_services"] = list(set(log.get("service", "unknown") for log in anomaly_logs))
+    state["affected_services"] = list(dict.fromkeys(
+        log.get("service") or "unknown" for log in anomaly_logs
+    ))
     return state
 
 
@@ -120,6 +280,11 @@ def search_history(state: AgentState) -> AgentState:
 def reason_root_cause(state: AgentState) -> AgentState:
     """Use LLM to reason about the root cause."""
     logger.info("[Agent] Reasoning about root cause")
+    if state.get("error"):
+        _apply_evidence_fallback(state)
+        return state
+
+    raw_response = ""
     try:
         llm = _get_llm()
         prompt = f"""Based on the following analysis of production log anomalies, determine the root cause.
@@ -141,33 +306,57 @@ Respond in JSON format:
 
 Only return valid JSON."""
 
-        response = llm.invoke([SystemMessage(content="You are an expert SRE. Always respond with valid JSON."),
-                               HumanMessage(content=prompt)])
-        raw = response.content.strip()
-        # Strip markdown code blocks if present
-        if raw.startswith("```"):
-            raw = raw.split("```")[1]
-            if raw.startswith("json"):
-                raw = raw[4:]
+        response = llm.invoke([
+            SystemMessage(content="You are an expert SRE. Always respond with valid JSON."),
+            HumanMessage(content=prompt),
+        ])
+        raw_response = response.content if isinstance(response.content, str) else str(response.content)
+        object_start = raw_response.find("{")
+        if object_start < 0:
+            raise ValueError("LLM response did not contain a JSON object")
+        parsed, _ = json.JSONDecoder().raw_decode(raw_response[object_start:])
+        if not isinstance(parsed, dict):
+            raise ValueError("LLM response JSON must be an object")
 
-        parsed = json.loads(raw)
-        state["root_cause"] = parsed.get("root_cause", "Unable to determine root cause")
-        state["confidence"] = float(parsed.get("confidence", 0.5))
-        state["recommended_actions"] = parsed.get("recommended_actions", [])
-        state["raw_llm_response"] = response.content
+        root_cause = parsed.get("root_cause")
+        actions = parsed.get("recommended_actions")
+        confidence = parsed.get("confidence")
+        if not isinstance(root_cause, str) or not root_cause.strip():
+            raise ValueError("LLM response did not include a root cause")
+        if not isinstance(actions, list) or not any(
+            isinstance(action, str) and action.strip() for action in actions
+        ):
+            raise ValueError("LLM response did not include recommended actions")
+        if (
+            isinstance(confidence, bool)
+            or not isinstance(confidence, (int, float))
+            or not math.isfinite(confidence)
+            or not 0 <= confidence <= 1
+        ):
+            raise ValueError("LLM response confidence must be between 0 and 1")
+
+        state["root_cause"] = root_cause.strip()
+        state["confidence"] = float(confidence)
+        state["recommended_actions"] = [
+            action.strip() for action in actions
+            if isinstance(action, str) and action.strip()
+        ]
+        state["raw_llm_response"] = raw_response
+        state["analysis_method"] = "llm"
         logger.info(f"[Agent] Root cause: {state['root_cause'][:100]}...")
     except Exception as e:
         logger.error(f"[Agent] Root cause reasoning failed: {e}")
-        state["root_cause"] = "Unable to determine root cause automatically"
-        state["confidence"] = 0.0
-        state["recommended_actions"] = ["Review logs manually", "Check service health dashboards"]
         state["error"] = str(e)
+        state["raw_llm_response"] = raw_response
+        _apply_evidence_fallback(state)
     return state
 
 
 def generate_report(state: AgentState) -> AgentState:
     """Generate the final incident summary."""
     logger.info("[Agent] Generating final report")
+    if state["analysis_method"] == "heuristic":
+        return state
     try:
         llm = _get_llm()
         prompt = f"""Write a concise executive summary (3-4 sentences) for this production incident report.
@@ -262,6 +451,7 @@ async def run_rca_agent(
         "recommended_actions": [],
         "summary": "",
         "raw_llm_response": "",
+        "analysis_method": "llm",
         "error": None,
     }
 

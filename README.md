@@ -29,7 +29,7 @@ Production Logs → Parse/Clean/Normalize → Feature Extraction
 | Embeddings | sentence-transformers (MiniLM-L6-v2) |
 | Vector Store | ChromaDB |
 | AI Agent | LangGraph + LangChain |
-| LLM | OpenAI GPT-4o (configurable) |
+| LLM | Ollama or OpenAI (configurable) |
 | Database | MongoDB (async via Motor) |
 | Frontend | React + Vite + Recharts |
 | Containerization | Docker + Docker Compose |
@@ -49,6 +49,12 @@ docker-compose up --build
 - Backend API: http://localhost:8000
 - API Docs: http://localhost:8000/docs
 
+The default LLM provider is Ollama. For model-assisted RCA, run Ollama on the host,
+pull the configured model (default: `llama3.2`), and keep `OLLAMA_BASE_URL` pointed
+at `http://host.docker.internal:11434`. Alternatively, set `LLM_PROVIDER=openai`
+and provide `OPENAI_API_KEY`. If the configured LLM is unavailable, reports use a
+lower-confidence, rule-based estimate from the incident logs.
+
 ---
 
 ### Option 2: Local Development
@@ -61,7 +67,9 @@ pip install -r requirements.txt
 
 # Copy and configure environment
 cp ../.env.example ../.env
-# Edit .env: add OPENAI_API_KEY, set MONGODB_URL
+# For Ollama, make sure it is running and the configured model is available.
+# Or set LLM_PROVIDER=openai and configure OPENAI_API_KEY.
+# Set MONGODB_URL to your MongoDB instance.
 
 uvicorn main:app --reload --port 8000
 ```
@@ -100,8 +108,10 @@ Then upload via the UI → **Upload Logs** page.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `OPENAI_API_KEY` | — | **Required** for LLM reasoning |
-| `LLM_MODEL` | `gpt-4o` | OpenAI model name |
+| `LLM_PROVIDER` | `ollama` | `ollama` or `openai` |
+| `LLM_MODEL` | `llama3.2` | Model name for the selected provider |
+| `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama API URL; Docker Compose defaults to the host |
+| `OPENAI_API_KEY` | — | Required only when `LLM_PROVIDER=openai` |
 | `MONGODB_URL` | `mongodb://localhost:27017` | MongoDB connection |
 | `MONGODB_DB_NAME` | `production_logs` | Database name |
 | `CHROMA_PERSIST_DIR` | `./chroma_db` | ChromaDB storage path |
